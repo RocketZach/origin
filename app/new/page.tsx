@@ -7,10 +7,11 @@ import { supabase } from '@/lib/supabase';
 export default function NewItem() {
   const [title, setTitle] = useState('');
   const [desc, setDesc] = useState('');
+  const [imageUrl, setImageUrl] = useState('');
   const [msg, setMsg] = useState('');
   const [userId, setUserId] = useState<string | null>(null);
 
-  // Check if a user is already signed in
+  // Load current user (if signed in)
   useEffect(() => {
     (async () => {
       const { data } = await supabase.auth.getUser();
@@ -18,42 +19,75 @@ export default function NewItem() {
     })();
   }, []);
 
-  // GitHub sign-in
+  // Auth
   async function signInWithGitHub() {
-  const { error } = await supabase.auth.signInWithOAuth({
-    provider: 'github',
-    options: { redirectTo: 'http://localhost:3000/new' }
-  });
-  if (error) setMsg(error.message);
-}
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: 'github',
+      options: { redirectTo: 'http://localhost:3000/new' }
+    });
+    if (error) setMsg(error.message);
+  }
 
-
-  // Sign-out
   async function signOut() {
     await supabase.auth.signOut();
     setUserId(null);
   }
 
-  // Add a new item to the database
+  // Ensure a profiles row exists for FK (items.owner -> profiles.id)
+  async function ensureProfile(uid: string) {
+    const { data } = await supabase.auth.getUser();
+    const display =
+      (data?.user?.user_metadata as any)?.user_name ??
+      data?.user?.email ??
+      'User';
+    await supabase
+      .from('profiles')
+      .upsert({ id: uid, display_name: display }, { onConflict: 'id' });
+  }
+
+  // Create the item, then (optionally) link an image URL
   async function addItem() {
-    if (!userId) {
-      setMsg('❌ You must sign in first.');
-      return;
-    }
-    if (!title.trim()) {
-      setMsg('❌ Title is required.');
-      return;
-    }
-    setMsg('Saving…');
-    const { error } = await supabase.from('items').insert({
-      owner: userId,
-      title: title.trim(),
-      description: desc.trim() || null,
-    });
-    setMsg(error ? `❌ Error: ${error.message}` : '✅ Saved!');
-    if (!error) {
+    try {
+      if (!userId) return setMsg('❌ You must sign in first.');
+      if (!title.trim()) return setMsg('❌ Title is required.');
+
+      setMsg('Saving…');
+
+      // make sure profiles row exists so FK passes
+      await ensureProfile(userId);
+
+      const { data: inserted, error: insertErr } = await supabase
+        .from('items')
+        .insert({
+          owner: userId,
+          title: title.trim(),
+          description: desc.trim() || null,
+        })
+        .select('id')
+        .single();
+
+      if (insertErr || !inserted) {
+        setMsg(`❌ Error creating item: ${insertErr?.message ?? 'unknown'}`);
+        return;
+      }
+
+      const url = imageUrl.trim();
+      if (url) {
+        const { error: imgErr } = await supabase
+          .from('item_images')
+          .insert({ item_id: inserted.id, url });
+        if (imgErr) {
+          setMsg(`⚠️ Item saved, but image URL failed: ${imgErr.message}`);
+          return;
+        }
+      }
+
+      setMsg('✅ Saved!');
       setTitle('');
       setDesc('');
+      setImageUrl('');
+    } catch (e: any) {
+      setMsg('❌ Exception: ' + (e?.message || 'unknown'));
     }
   }
 
@@ -75,10 +109,18 @@ export default function NewItem() {
         onChange={e => setTitle(e.target.value)}
         style={{ display: 'block', width: '100%', marginBottom: 8 }}
       />
+
       <textarea
         placeholder="Description"
         value={desc}
         onChange={e => setDesc(e.target.value)}
+        style={{ display: 'block', width: '100%', marginBottom: 8 }}
+      />
+
+      <input
+        placeholder="Image URL (optional)"
+        value={imageUrl}
+        onChange={e => setImageUrl(e.target.value)}
         style={{ display: 'block', width: '100%', marginBottom: 8 }}
       />
 
