@@ -7,11 +7,10 @@ import { supabase } from '@/lib/supabase';
 export default function NewItem() {
   const [title, setTitle] = useState('');
   const [desc, setDesc] = useState('');
-  const [imageUrl, setImageUrl] = useState('');
+  const [file, setFile] = useState<File | null>(null);
   const [msg, setMsg] = useState('');
   const [userId, setUserId] = useState<string | null>(null);
 
-  // Load current user (if signed in)
   useEffect(() => {
     (async () => {
       const { data } = await supabase.auth.getUser();
@@ -19,7 +18,6 @@ export default function NewItem() {
     })();
   }, []);
 
-  // Auth
   async function signInWithGitHub() {
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'github',
@@ -33,7 +31,7 @@ export default function NewItem() {
     setUserId(null);
   }
 
-  // Ensure a profiles row exists for FK (items.owner -> profiles.id)
+  // Ensure a profiles row exists (FK items.owner -> profiles.id)
   async function ensureProfile(uid: string) {
     const { data } = await supabase.auth.getUser();
     const display =
@@ -45,17 +43,15 @@ export default function NewItem() {
       .upsert({ id: uid, display_name: display }, { onConflict: 'id' });
   }
 
-  // Create the item, then (optionally) link an image URL
   async function addItem() {
     try {
       if (!userId) return setMsg('❌ You must sign in first.');
       if (!title.trim()) return setMsg('❌ Title is required.');
-
       setMsg('Saving…');
 
-      // make sure profiles row exists so FK passes
       await ensureProfile(userId);
 
+      // 1) Create the item
       const { data: inserted, error: insertErr } = await supabase
         .from('items')
         .insert({
@@ -71,21 +67,44 @@ export default function NewItem() {
         return;
       }
 
-      const url = imageUrl.trim();
-      if (url) {
-        const { error: imgErr } = await supabase
-          .from('item_images')
-          .insert({ item_id: inserted.id, url });
-        if (imgErr) {
-          setMsg(`⚠️ Item saved, but image URL failed: ${imgErr.message}`);
+      // 2) If a file is chosen, upload it
+      if (file) {
+        const bucket = process.env.NEXT_PUBLIC_SUPABASE_BUCKET || 'item-images';
+        const ext = file.name.includes('.') ? file.name.split('.').pop() : 'jpg';
+        const path = `${userId}/${inserted.id}/${Date.now()}.${ext}`;
+
+
+        console.log('DBG uid=', userId, 'path=', path, 'bucket=', bucket);
+
+        const { error: upErr } = await supabase.storage
+          .from(bucket)
+          .upload(path, file, {
+            cacheControl: '3600',
+            upsert: false
+          });
+
+        if (upErr) {
+          setMsg(`⚠️ Item saved, but image upload failed: ${upErr.message}`);
           return;
+        }
+
+        // 3) Get a public URL and record it in item_images
+        const { data: pub } = supabase.storage.from(bucket).getPublicUrl(path);
+        const publicUrl = pub?.publicUrl;
+
+        if (publicUrl) {
+          const { error: imgErr } = await supabase
+            .from('item_images')
+            .insert({ item_id: inserted.id, url: publicUrl });
+          if (imgErr) {
+            setMsg(`⚠️ Item saved, image uploaded, but DB link failed: ${imgErr.message}`);
+            return;
+          }
         }
       }
 
       setMsg('✅ Saved!');
-      setTitle('');
-      setDesc('');
-      setImageUrl('');
+      setTitle(''); setDesc(''); setFile(null);
     } catch (e: any) {
       setMsg('❌ Exception: ' + (e?.message || 'unknown'));
     }
@@ -118,10 +137,10 @@ export default function NewItem() {
       />
 
       <input
-        placeholder="Image URL (optional)"
-        value={imageUrl}
-        onChange={e => setImageUrl(e.target.value)}
-        style={{ display: 'block', width: '100%', marginBottom: 8 }}
+        type="file"
+        accept="image/*"
+        onChange={e => setFile(e.target.files?.[0] ?? null)}
+        style={{ display: 'block', marginBottom: 8 }}
       />
 
       <button onClick={addItem}>Save</button>
@@ -129,3 +148,4 @@ export default function NewItem() {
     </main>
   );
 }
+
